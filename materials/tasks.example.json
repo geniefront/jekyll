@@ -1,0 +1,41 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build Jekyll demo",
+      "type": "process",
+      "command": "bundle",
+      "args": [
+        "exec",
+        "ruby",
+        "-Ilib",
+        "exe/jekyll",
+        "build",
+        "--source",
+        "${input:demoSite}",
+        "--destination",
+        "${input:demoSite}/_site"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Test release audit",
+      "type": "process",
+      "command": "bundle",
+      "args": [
+        "exec",
+        "ruby",
+        "-Ilib",
+        "test/test_release_audit.rb"
+      ],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "demoSite",
+      "type": "promptString",
+      "description": "Absolute path to the working copy of demo-site"
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+diff --git a/lib/jekyll/release_audit.rb b/lib/jekyll/release_audit.rb
+index d65ff2c5b73dce59541b3a6fd4081d5a98e504b7..00315e3c58725a3f4f8f78d443f3092b1786d6f9 100644
+--- a/lib/jekyll/release_audit.rb
++++ b/lib/jekyll/release_audit.rb
+@@ -1,5 +1,6 @@
+ # frozen_string_literal: true
+ 
++require "cgi"
+ require "digest"
+ require "fileutils"
+ require "json"
+@@ -39,6 +40,50 @@ module Jekyll
+       end
+     end
+ 
++    def self.compare(before, after)
++      old_files = before.fetch("files")
++      new_files = after.fetch("files")
++      {
++        "Added"   => (new_files.keys - old_files.keys).sort,
++        "Changed" => (new_files.keys & old_files.keys).select { |path| new_files[path] != old_files[path] }.sort,
++        "Removed" => (old_files.keys - new_files.keys).sort,
++      }
++    end
++
++    def self.write_report(site, current)
++      directory = cache_path(site)
++      baseline_file = File.join(directory, "baseline.json")
++      report_file = File.join(directory, "release-diff.html")
++      unless File.file?(baseline_file)
++        FileUtils.rm_f(report_file)
++        return
++      end
++
++      baseline = JSON.parse(File.read(baseline_file))
++      unless baseline.is_a?(Hash) && baseline["version"] == VERSION &&
++          baseline["files"].is_a?(Hash) && baseline["files"].values.all? { |digest| digest.is_a?(String) }
++        raise ArgumentError, "baseline.json must be a release manifest from this version."
++      end
++
++      groups = compare(baseline, current).map do |heading, paths|
++        rows = paths.empty? ? "<li>None</li>" :
++          paths.map { |path| "<li><code>#{CGI.escapeHTML(path)}</code></li>" }.join
++        "<section><h2>#{heading} (#{paths.size})</h2><ul>#{rows}</ul></section>"
++      end.join("\n")
++      html = <<~HTML
++        <!doctype html>
++        <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
++        <title>Release changes</title><style>
++        body { font: 1rem/1.5 system-ui; margin: 2rem auto; max-width: 56rem; padding-inline: 1rem; color: #142234; }
++        section { border-top: 1px solid #b4c3d1; } li { overflow-wrap: anywhere; }
++        </style><main><h1>Release changes</h1>#{groups}</main></html>
++      HTML
++      write_file(report_file, html)
++    rescue JSON::ParserError, ArgumentError => e
++      FileUtils.rm_f(report_file)
++      Jekyll.logger.warn "Release audit:", e.message
++    end
++
+     def self.write_snapshot(site)
+       data = snapshot(site)
+       write_file(File.join(cache_path(site), "release-manifest.json"),
+@@ -49,5 +94,8 @@ module Jekyll
+ end
+ 
+ Jekyll::Hooks.register :site, :post_write do |site|
+-  Jekyll::ReleaseAudit.write_snapshot(site) if site.config["release_audit"] == true
++  next unless site.config["release_audit"] == true
++
++  current = Jekyll::ReleaseAudit.write_snapshot(site)
++  Jekyll::ReleaseAudit.write_report(site, current)
+ end
+diff --git a/test/test_release_audit.rb b/test/test_release_audit.rb
+index 4d1f89b237aaf8761b2a9fc2a295c83ca0abd6a6..10a01becf2ee3174733e730fe497a52c837e8fc4 100644
+--- a/test/test_release_audit.rb
++++ b/test/test_release_audit.rb
+@@ -6,6 +6,22 @@ require "jekyll"
+ require "jekyll/release_audit"
+ 
+ class TestReleaseAudit < Minitest::Test
++  def test_report_groups_paths_and_escapes_html
++    Dir.mktmpdir do |root|
++      site = Struct.new(:source).new(root)
++      cache = Jekyll::ReleaseAudit.cache_path(site)
++      baseline = { "version" => 1, "files" => { "old.html" => "a", "index.html" => "b" } }
++      current = { "version" => 1, "files" => { "index.html" => "c", "<new>.html" => "d" } }
++      assert_equal({ "Added" => ["<new>.html"], "Changed" => ["index.html"],
++                     "Removed" => ["old.html"] }, Jekyll::ReleaseAudit.compare(baseline, current))
++      Jekyll::ReleaseAudit.write_file(File.join(cache, "baseline.json"), JSON.generate(baseline))
++      Jekyll::ReleaseAudit.write_report(site, current)
++      data = File.read(File.join(cache, "release-diff.html"))
++      assert_includes data, "Added (1)"
++      assert_includes data, "&lt;new&gt;.html"
++      refute_includes data, "<new>"
++    end
++  end
+   def test_manifest_is_reproducible_and_outside_published_destination
+     Dir.mktmpdir do |root|
+       File.write(File.join(root, "index.md"), "---\n---\n# Release notes\n")
